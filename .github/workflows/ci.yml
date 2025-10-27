@@ -1,0 +1,65 @@
+name: Blue-Green Deployment CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  blue-green-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Create .env file
+        run: |
+          cp .env.example .env
+
+      - name: Set up Docker Compose
+        run: docker compose up -d --wait
+
+      - name: Wait for services to be ready
+        run: sleep 5
+
+      - name: ✅ Verify Blue is active before chaos
+        run: |
+          echo "Checking active service = BLUE..."
+          OUTPUT=$(curl -s -i http://localhost:8080/version)
+          echo "$OUTPUT"
+          echo "$OUTPUT" | grep "X-App-Pool: blue"
+
+      - name: 🔥 Trigger chaos on Blue
+        run: |
+          echo "Starting chaos mode on BLUE..."
+          curl -s -X POST "http://localhost:8081/chaos/start?mode=error"
+
+      - name: 🔁 Verify failover to Green
+        run: |
+          sleep 2
+          echo "Checking failover to GREEN..."
+          for i in {1..5}; do
+            OUTPUT=$(curl -s -i http://localhost:8080/version)
+            echo "$OUTPUT"
+            echo "$OUTPUT" | grep "X-App-Pool: green" && exit 0
+            sleep 1
+          done
+          echo "❌ Failover to GREEN did not occur"
+          exit 1
+
+      - name: ✅ Ensure Zero Downtime (no 500s)
+        run: |
+          echo "Testing zero-failure requests during chaos..."
+          for i in {1..20}; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/version)
+            if [ "$STATUS" != "200" ]; then
+              echo "❌ Failure detected: HTTP $STATUS"
+              exit 1
+            fi
+          done
+          echo "✅ Zero downtime confirmed."
+
+      - name: 🧹 Cleanup
+        run: docker compose down -v
